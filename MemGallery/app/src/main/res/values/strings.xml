@@ -121,7 +121,11 @@
     <string name="settings_local_model_description">Run AI completely on-device. Privacy focused, no internet required.</string>
     <string name="settings_local_model_import">Import Model (.bin, .literlm, .task)</string>
     <string name="settings_local_model_download_link">Download Compatible Models (MediaPipe)</string>
-    <string name="settings_local_model_loaded">Model Loaded</string>
+    <string name="settings_local_model_loaded">Model file ready</string>
+    <string name="settings_local_model_ready_hint">Not opened yet. Tap Test to load it and check it really answers.</string>
+    <string name="settings_local_model_test">Test</string>
+    <string name="settings_local_model_testing">Loading the model and asking it one question…</string>
+    <string name="settings_local_model_test_ok">Model loaded and answered: %1$s</string>
     <string name="settings_local_model_delete">Delete &amp; Clear</string>
     <string name="settings_local_model_importing">Importing model… This may take a moment.</string>
     <string name="settings_error_with_message">Error: %1$s</string>
@@ -577,8 +581,10 @@
     <string name="vm_api_key_invalid">Error: Invalid Key.</string>
     <string name="vm_groq_saved">Success! Groq key saved.</string>
     <string name="vm_error_with_msg">Error: %1$s</string>
-    <string name="vm_local_model_imported">Model imported successfully</string>
+    <string name="vm_local_model_imported">Model imported</string>
     <string name="vm_local_import_failed">Import failed: %1$s</string>
+    <string name="vm_local_model_loaded_ok">Model loaded and answered: %1$s</string>
+    <string name="vm_local_model_load_failed">The model did not load: %1$s</string>
     <string name="vm_backup_exported">Backup exported successfully!</string>
     <string name="vm_backup_export_failed">Export failed: %1$s</string>
     <string name="vm_backup_imported">Imported %1$d memories successfully!</string>

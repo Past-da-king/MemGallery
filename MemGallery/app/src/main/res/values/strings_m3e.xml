@@ -109,6 +109,8 @@
     <string name="processing_sub_local">Everything stays on this phone</string>
     <string name="processing_sub_cloud">Analysing with %1$s</string>
     <string name="processing_step_of">Step %1$d of %2$d</string>
+    <string name="processing_stopped_at">Stopped after step %1$d of %2$d</string>
+    <string name="processing_try_again">Try again</string>
     <string name="processing_step_read">Text read</string>
     <string name="processing_step_describe">Describing the image</string>
     <string name="processing_step_listen">Transcribing the audio</string>

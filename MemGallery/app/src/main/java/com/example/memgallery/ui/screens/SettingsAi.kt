@@ -90,6 +90,7 @@ data class AiSettingsState(
     val custom: KeyUi = KeyUi(),
     val localModelPath: String? = null,
     val localImport: ApiKeyUiState = ApiKeyUiState.Idle,
+    val localTest: KeyUi = KeyUi(),
 )
 
 class AiSettingsActions(
@@ -103,7 +104,7 @@ class AiSettingsActions(
     val deepSeekSetModel: (String) -> Unit = {}, val deepSeekSetThinking: (Boolean) -> Unit = {},
     val customUrlChange: (String) -> Unit = {}, val customModelChange: (String) -> Unit = {}, val customKeyChange: (String) -> Unit = {},
     val customSave: () -> Unit = {}, val customClear: () -> Unit = {},
-    val importLocal: (Uri) -> Unit = {}, val clearLocal: () -> Unit = {},
+    val importLocal: (Uri) -> Unit = {}, val clearLocal: () -> Unit = {}, val testLocal: () -> Unit = {},
 )
 
 /** Connects the AI settings to the view model. */
@@ -132,6 +133,7 @@ fun AiSettingsSection(viewModel: SettingsViewModel) {
     val cUi by viewModel.customUiState.collectAsState()
     val lPath by viewModel.localModelPath.collectAsState()
     val lImport by viewModel.localModelImportState.collectAsState()
+    val lTest by viewModel.localModelTestState.collectAsState()
     var expanded by remember { mutableStateOf<String?>(null) }
 
     val state = AiSettingsState(
@@ -140,7 +142,7 @@ fun AiSettingsSection(viewModel: SettingsViewModel) {
         KeyUi(qKey, qUi), qModel,
         KeyUi(dKey, dUi), dModel, dModels, dThinking,
         cUrl, cModel, KeyUi(cKey, cUi),
-        lPath, lImport
+        lPath, lImport, KeyUi(ui = lTest)
     )
     val actions = remember(viewModel) {
         AiSettingsActions(
@@ -159,6 +161,7 @@ fun AiSettingsSection(viewModel: SettingsViewModel) {
             customSave = { viewModel.validateAndSaveCustomSettings(); viewModel.refreshSavedKeys() },
             customClear = { viewModel.clearCustomKey(); viewModel.refreshSavedKeys() },
             importLocal = viewModel::importLocalModel, clearLocal = viewModel::clearLocalModel,
+            testLocal = viewModel::testLocalModel,
         )
     }
     AiSettingsContent(state, actions, expanded, onExpand = { expanded = it })
@@ -504,14 +507,38 @@ private fun LocalModelPanel(st: AiSettingsState, ac: AiSettingsActions) {
                 Text(stringResource(R.string.settings_local_model_loaded), style = MaterialTheme.typography.titleSmall, color = scheme.onSecondaryContainer)
             }
             Text(path.substringAfterLast("/"), style = MaterialTheme.typography.bodySmall, color = scheme.onSecondaryContainer)
-            OutlinedButton(
-                onClick = ac.clearLocal, modifier = Modifier.fillMaxWidth(),
-                colors = ButtonDefaults.outlinedButtonColors(contentColor = scheme.error)
-            ) {
-                Icon(Icons.Default.Delete, null, Modifier.size(16.dp))
-                Spacer(Modifier.width(8.dp))
-                Text(stringResource(R.string.settings_local_model_delete))
+            Text(
+                stringResource(R.string.settings_local_model_ready_hint),
+                style = MaterialTheme.typography.bodySmall, color = scheme.onSecondaryContainer
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
+                FilledTonalButton(
+                    onClick = ac.testLocal,
+                    modifier = Modifier.weight(1f),
+                    enabled = st.localTest.ui !is ApiKeyUiState.Loading
+                ) {
+                    Icon(Icons.Default.Check, null, Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(stringResource(R.string.settings_local_model_test))
+                }
+                OutlinedButton(
+                    onClick = ac.clearLocal, modifier = Modifier.weight(1f),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = scheme.error)
+                ) {
+                    Icon(Icons.Default.Delete, null, Modifier.size(16.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(stringResource(R.string.settings_local_model_delete))
+                }
             }
+        }
+        when (val test = st.localTest.ui) {
+            is ApiKeyUiState.Loading -> {
+                LinearProgressIndicator(Modifier.fillMaxWidth())
+                Text(stringResource(R.string.settings_local_model_testing), style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
+            }
+            is ApiKeyUiState.Success -> InfoLine(test.message, Icons.Default.CheckCircle, scheme.secondaryContainer, scheme.onSecondaryContainer)
+            is ApiKeyUiState.Error -> InfoLine(test.message, Icons.Default.Error, scheme.errorContainer, scheme.onErrorContainer)
+            else -> {}
         }
     }
     if (importState is ApiKeyUiState.Loading) {
