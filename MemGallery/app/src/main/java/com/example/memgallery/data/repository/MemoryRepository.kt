@@ -222,17 +222,9 @@ class MemoryRepository @Inject constructor(
         bookmarkImageUrl: String? = null
     ): Result<com.example.memgallery.data.remote.dto.AiAnalysisDto> {
         Log.d(TAG, "processMemoryWithAI started for memoryId: $memoryId with ${imageUris.size} images")
-        if (!geminiService.isEnabled()) {
-            Log.d(TAG, "GeminiService not enabled. Attempting to initialize with stored API key.")
-            val apiKey = settingsRepository.apiKeyFlow.first()
-            if (!apiKey.isNullOrBlank()) {
-                geminiService.initialize(apiKey)
-                Log.d(TAG, "GeminiService initialized with stored API key.")
-            } else {
-                Log.e(TAG, "processMemoryWithAI failed: API Key not set and not found in settings.")
-                return Result.failure(IllegalStateException("API Key not set."))
-            }
-        }
+        // No Gemini key is required here any more: the provider is whatever the person chose for the Main brain.
+        // This gate demanded a Gemini key even when the whole job was set to run on-device, so a purely local setup
+        // failed with "API Key not set." before the local model was ever opened. Issue #16.
 
         val existingCollections = collectionDao.getAllCollections().first().map { "${it.name}: ${it.description}" }
 

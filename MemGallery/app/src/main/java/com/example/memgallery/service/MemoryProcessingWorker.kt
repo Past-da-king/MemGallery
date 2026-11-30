@@ -9,7 +9,6 @@ import com.example.memgallery.data.local.dao.MemoryDao
 import com.example.memgallery.data.repository.MemoryRepository
 import dagger.assisted.Assisted
 import dagger.assisted.AssistedInject
-import kotlinx.coroutines.flow.first
 import android.util.Log
 import android.app.Notification
 import android.app.NotificationChannel
@@ -33,6 +32,12 @@ class MemoryProcessingWorker @AssistedInject constructor(
 
     companion object {
         const val KEY_IMAGE_URI = "image_uri"
+
+        /** Longer than any real analysis; past this, the process that owned the memory is gone. */
+        const val STALE_PROCESSING_MS = 15 * 60 * 1000L
+        const val STALE_MESSAGE =
+            "Processing stopped before it finished, usually because the app was closed or ran out of memory. " +
+                "Open the memory and try again."
     }
 
     override suspend fun getForegroundInfo(): ForegroundInfo {
@@ -56,16 +61,22 @@ class MemoryProcessingWorker @AssistedInject constructor(
             return Result.success()
         }
 
-        val pendingMemories = memoryDao.getAllMemories().first().filter { it.status == "PENDING" || it.status == "FAILED" }
+        // A killed process (native crash, the system reclaiming memory) leaves a memory in PROCESSING that nothing
+        // ever picks up again. Release those first, with a reason, so they can be retried instead of sitting on step
+        // 1 of 5 forever.
+        val recovered = memoryDao.recoverStaleProcessing(
+            cutoff = System.currentTimeMillis() - STALE_PROCESSING_MS,
+            error = STALE_MESSAGE
+        )
+        if (recovered > 0) Log.w(TAG, "Released $recovered memories left in PROCESSING by a stopped process")
+
+        val pendingMemories = memoryDao.getMemoriesToProcess()
         if (pendingMemories.isEmpty()) {
             Log.d(TAG, "No pending memories to process")
             return Result.success()
         }
 
         Log.d(TAG, "Found ${pendingMemories.size} pending memories to process")
-        Log.d(TAG, "Found ${pendingMemories.size} pending memories to process")
-        
-
 
         for (memory in pendingMemories) {
             // Atomic check to ensure only one worker processes this memory
@@ -106,31 +117,20 @@ class MemoryProcessingWorker @AssistedInject constructor(
             } else {
                 val e = result.exceptionOrNull()
                 Log.e(TAG, "Failed to process memory ${memory.id}", e)
-                
-                if (isNetworkError(e)) {
-                    Log.w(TAG, "Network error encountered. Retrying work.")
-                    // Revert status to PENDING so it's picked up on retry
-                    memoryDao.updateMemory(memory.copy(status = "PENDING"))
+                // Only a real network failure is worth another try, and only a few times: a missing model, a bad
+                // model file or a refused key would otherwise be retried every 15 minutes forever, with the memory
+                // stuck on step 1 of 5 and no error on screen.
+                val decision = ProcessingFailure.decide(e, runAttemptCount + 1)
+                if (decision.retry) {
+                    Log.w(TAG, "Retryable failure, will try again: ${decision.message}")
+                    memoryDao.markPending(memory.id)
                     return Result.retry()
-                } else {
-                    val failedMemory = memory.copy(status = "FAILED")
-                    memoryDao.updateMemory(failedMemory)
                 }
+                memoryDao.markFailed(memory.id, decision.message)
             }
         }
 
         return Result.success()
-    }
-
-    private fun isNetworkError(t: Throwable?): Boolean {
-        var cause = t
-        while (cause != null) {
-            if (cause is java.io.IOException || cause is java.net.UnknownHostException) {
-                return true
-            }
-            cause = cause.cause
-        }
-        return false
     }
 
     private fun createForegroundInfo(): ForegroundInfo {

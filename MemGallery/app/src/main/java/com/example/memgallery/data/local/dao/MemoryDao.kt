@@ -48,6 +48,28 @@ interface MemoryDao {
     @Query("UPDATE memories SET status = 'PROCESSING' WHERE id = :id AND (status = 'PENDING' OR status = 'FAILED')")
     suspend fun markAsProcessing(id: Int): Int
 
+    /**
+     * The memories the worker should pick up: new ones, plus a failed one that has never recorded why it failed
+     * (older installs). A failure that carries a reason waits for the person to retry it, so the worker never
+     * retries a refused request every 15 minutes forever.
+     */
+    @Query("SELECT * FROM memories WHERE status = 'PENDING' OR (status = 'FAILED' AND aiError IS NULL) ORDER BY creationTimestamp ASC")
+    suspend fun getMemoriesToProcess(): List<MemoryEntity>
+
+    /** Records the failure with its reason, without touching fields the person may have edited. */
+    @Query("UPDATE memories SET status = 'FAILED', aiError = :error WHERE id = :id")
+    suspend fun markFailed(id: Int, error: String)
+
+    @Query("UPDATE memories SET status = 'PENDING' WHERE id = :id")
+    suspend fun markPending(id: Int)
+
+    /**
+     * Releases memories a killed process left in PROCESSING. Nothing else ever picks those up (the worker only asks
+     * for PENDING), which is how a memory could sit on step 1 of 5 forever, even across restarts. Issue #16.
+     */
+    @Query("UPDATE memories SET status = 'FAILED', aiError = :error WHERE status = 'PROCESSING' AND creationTimestamp < :cutoff")
+    suspend fun recoverStaleProcessing(cutoff: Long, error: String): Int
+
     @Query("""
         SELECT m.*, t.dueDate as taskDueDate, t.dueTime as taskDueTime 
         FROM memories as m

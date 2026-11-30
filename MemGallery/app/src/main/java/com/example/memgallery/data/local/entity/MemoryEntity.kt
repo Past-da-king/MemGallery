@@ -37,5 +37,8 @@ data class MemoryEntity(
     
     // Chat Memory Support
     val type: String = "MEMORY", // "MEMORY" or "CHAT"
-    val chatExport: String? = null // Full chat content if type is "CHAT"
+    val chatExport: String? = null, // Full chat content if type is "CHAT"
+
+    // Why the last analysis failed, in words the person can read. Null when nothing failed.
+    val aiError: String? = null
 )
