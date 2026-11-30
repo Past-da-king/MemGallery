@@ -1,0 +1,33 @@
+# Secret scan config for MemGallery.
+#
+# The gitleaks default rules are kept. Two narrow allowlists are added for strings that are not
+# credentials. Nothing else is allowlisted: a real key in any other file is still caught.
+#
+# 1. Unit test sources. The tests carry deliberately fake keys (ak_test_..., ck_live_abc123,
+#    sk-ant-... alphabet runs) and recorded Composio payloads, which the generic-api-key rule
+#    matches on. No live credential is ever put in a test. This replaces the same entry that
+#    lives on feat/life-agent, so the two branches agree when they meet.
+# 2. The on-device model guard test. MediaPipe model file names such as
+#    qwen2.5-1.5b_multi-prefill-seq_q8_ekv512.task read as a high entropy secret to scanners:
+#    GitGuardian raised three of them on commit 24abab3 (30 Nov 2026) before the test was
+#    changed to build the names from parts. They are file names, not keys. This entry stops a
+#    literal one being flagged again. The file arrives with the on-device model work, so the
+#    path simply has nothing in it until that branch merges.
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Fake keys and recorded fixture payloads in unit tests only."
+paths = [
+  '''MemGallery/app/src/test/.*''',
+]
+
+[[allowlists]]
+description = "MediaPipe .task model file names in the on-device model guard test (file names, not credentials)."
+paths = [
+  '''MemGallery/app/src/test/java/com/example/memgallery/ai/LocalModelGuardTest\.kt''',
+]
+regexTarget = "secret"
+regexes = [
+  '''[A-Za-z0-9_.-]*\.task\b''',
+]
