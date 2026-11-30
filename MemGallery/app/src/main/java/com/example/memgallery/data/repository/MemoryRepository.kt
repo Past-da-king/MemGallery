@@ -440,7 +440,8 @@ class MemoryRepository @Inject constructor(
         existingMemory?.let { memory ->
             // Update status to PENDING to trigger worker
             val updatedMemory = memory.copy(
-                status = "PENDING"
+                status = "PENDING",
+                aiError = null // the reason belongs to the attempt that failed, not to the one starting now
             )
             memoryDao.updateMemory(updatedMemory)
             Log.d(TAG, "Memory $memoryId status set to PENDING for reprocessing")

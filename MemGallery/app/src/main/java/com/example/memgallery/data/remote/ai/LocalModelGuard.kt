@@ -55,6 +55,12 @@ object LocalModelGuard {
     /** One generation, including the prefill of the prompt. */
     const val DEFAULT_INFERENCE_TIMEOUT_MS = 180_000L
 
+    /** Roughly four characters to a token, which is close enough to decide whether a prompt can fit. */
+    const val CHARS_PER_TOKEN = 4
+
+    /** Room kept back for the model's own answer. */
+    const val ANSWER_RESERVE_TOKENS = 128
+
     private val EKV = Regex("ekv(\\d+)")
     private val SEQ = Regex("seq(\\d+)")
 
@@ -72,6 +78,20 @@ object LocalModelGuard {
         val wanted = found.minOrNull() ?: DEFAULT_MAX_TOKENS
         return wanted.coerceIn(MIN_MAX_TOKENS, MAX_MAX_TOKENS)
     }
+
+    /**
+     * Can a prompt of [promptChars] be answered within [maxTokens]? MediaPipe counts input and output in the same
+     * budget, so a prompt that fills the cache leaves nothing to generate with: the call hangs or returns nothing.
+     * A 256-token model cannot do the memory analysis at all, and saying so is better than a memory stuck on step 1.
+     */
+    fun fitsBudget(promptChars: Int, maxTokens: Int, reserveForAnswer: Int = ANSWER_RESERVE_TOKENS): Boolean =
+        promptChars / CHARS_PER_TOKEN + reserveForAnswer <= maxTokens
+
+    /** What to tell the person when the model is simply too small for the job. */
+    fun budgetMessage(promptChars: Int, maxTokens: Int): String =
+        "This model has room for $maxTokens tokens and the analysis prompt needs about " +
+            "${promptChars / CHARS_PER_TOKEN}. On-device analysis needs a larger model: 1B or more, or one converted " +
+            "with a bigger cache (ekv1024 or more)."
 
     /**
      * Is this file worth handing to MediaPipe? [head] is the first few bytes of the file (empty when the caller

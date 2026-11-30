@@ -51,6 +51,22 @@ class LocalModelGuardTest {
         assertEquals(512, LocalModelGuard.resolveMaxTokens("m-" + "seq512-ekv2048" + ".task"))
     }
 
+    @Test
+    fun aSmallCacheModelIsToldItCannotHoldTheAnalysisPrompt() {
+        // The memory-analysis prompt plus schema is roughly 1,600 characters, about 400 tokens.
+        val promptChars = 1_600
+        assertFalse(LocalModelGuard.fitsBudget(promptChars, maxTokens = 256))
+        assertFalse(LocalModelGuard.fitsBudget(promptChars, maxTokens = 512))
+        assertTrue(LocalModelGuard.fitsBudget(promptChars, maxTokens = 1024))
+    }
+
+    @Test
+    fun theTooSmallMessageNamesTheSizeThatWorks() {
+        val message = LocalModelGuard.budgetMessage(1_600, 256)
+        assertTrue(message.contains("256"))
+        assertTrue(message.contains("1B"))
+    }
+
     // --- is it a model at all? ---------------------------------------------
 
     @Test

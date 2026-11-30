@@ -60,7 +60,7 @@ interface MemoryDao {
     @Query("UPDATE memories SET status = 'FAILED', aiError = :error WHERE id = :id")
     suspend fun markFailed(id: Int, error: String)
 
-    @Query("UPDATE memories SET status = 'PENDING' WHERE id = :id")
+    @Query("UPDATE memories SET status = 'PENDING', aiError = NULL WHERE id = :id")
     suspend fun markPending(id: Int)
 
     /**

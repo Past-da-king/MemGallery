@@ -303,6 +303,11 @@ class LocalAIProvider @Inject constructor(
 
         val fullPrompt = "<start_of_turn>user\n$sb<end_of_turn>\n<start_of_turn>model\n"
         Log.d(TAG, "Analysing memory with $maxTokens tokens of room")
+        // A model converted with a 256 or 512 token cache cannot hold this prompt plus an answer. Saying so is a
+        // hundred times better than a generation that never returns.
+        if (!LocalModelGuard.fitsBudget(fullPrompt.length, maxTokens)) {
+            return@withContext Result.failure(IllegalStateException(LocalModelGuard.budgetMessage(fullPrompt.length, maxTokens)))
+        }
 
         val started = System.currentTimeMillis()
         val generated = generate(fullPrompt)
@@ -310,15 +315,22 @@ class LocalAIProvider @Inject constructor(
             onSuccess = { response ->
                 Log.d(TAG, "Local analysis took ${System.currentTimeMillis() - started}ms")
                 val json = response.replace("```json", "").replace("```", "").trim()
-                try {
-                    Result.success(gson.fromJson(json, AiAnalysisDto::class.java))
+                val dto = try {
+                    gson.fromJson(json, AiAnalysisDto::class.java)
                 } catch (t: Throwable) {
+                    null
+                }
+                if (dto == null || (dto.title.isNullOrBlank() && dto.summary.isNullOrBlank())) {
+                    // Answering is not the same as answering usefully: a model with no room for the JSON gives
+                    // prose. Say so instead of writing an empty "completed" memory.
                     Result.failure(
                         IllegalStateException(
-                            "The local model answered, but not with JSON, so the analysis could not be saved. " +
+                            "The local model answered, but not with an analysis, so nothing could be saved. " +
                                 "A larger model (1B or more) handles this prompt better. It said: ${json.take(140)}"
                         )
                     )
+                } else {
+                    Result.success(dto)
                 }
             },
             onFailure = { Result.failure(it) }
