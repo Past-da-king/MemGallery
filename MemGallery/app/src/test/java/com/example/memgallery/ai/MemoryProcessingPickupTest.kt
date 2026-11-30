@@ -40,7 +40,12 @@ class MemoryProcessingPickupTest {
     @After
     fun tearDown() = db.close()
 
-    private fun memory(status: String, created: Long = System.currentTimeMillis(), error: String? = null) = MemoryEntity(
+    private fun memory(
+        status: String,
+        created: Long = System.currentTimeMillis(),
+        error: String? = null,
+        startedAt: Long? = null,
+    ) = MemoryEntity(
         userText = "a note",
         imageUri = null,
         audioFilePath = null,
@@ -53,6 +58,7 @@ class MemoryProcessingPickupTest {
         creationTimestamp = created,
         status = status,
         aiError = error,
+        processingStartedAt = startedAt,
     )
 
     @Test
@@ -77,7 +83,7 @@ class MemoryProcessingPickupTest {
     @Test
     fun aMemoryLeftInProcessingByADeadProcessIsReleasedWithAReason() = runBlocking {
         val old = System.currentTimeMillis() - 60 * 60 * 1000L
-        val id = db.memoryDao().insertMemory(memory("PROCESSING", created = old)).toInt()
+        val id = db.memoryDao().insertMemory(memory("PROCESSING", created = old, startedAt = old)).toInt()
         val released = db.memoryDao().recoverStaleProcessing(
             cutoff = System.currentTimeMillis() - 15 * 60 * 1000L,
             error = "Processing stopped before it finished.",
@@ -93,7 +99,9 @@ class MemoryProcessingPickupTest {
 
     @Test
     fun aMemoryBeingProcessedRightNowIsLeftAlone() = runBlocking {
-        db.memoryDao().insertMemory(memory("PROCESSING", created = System.currentTimeMillis()))
+        val id = db.memoryDao().insertMemory(memory("PENDING")).toInt()
+        // markAsProcessing is what the worker actually calls, and it stamps the start time.
+        assertEquals(1, db.memoryDao().markAsProcessing(id, System.currentTimeMillis()))
         val released = db.memoryDao().recoverStaleProcessing(
             cutoff = System.currentTimeMillis() - 15 * 60 * 1000L,
             error = "Processing stopped before it finished.",
@@ -123,4 +131,28 @@ class MemoryProcessingPickupTest {
         val value = db.memoryDao().getMemoryById(id).first()!!
         assertNull(value.aiError)
     }
+
+    @Test
+    fun anOldMemoryBeingReprocessedRightNowIsNotMistakenForAStuckOne() = runBlocking {
+        // Created a week ago and put back in the queue a moment ago: the creation date says "old", the start time
+        // says "this second". The start time wins.
+        val week = System.currentTimeMillis() - 7 * 24 * 60 * 60 * 1000L
+        val id = db.memoryDao().insertMemory(memory("PENDING", created = week)).toInt()
+        assertEquals(1, db.memoryDao().markAsProcessing(id, System.currentTimeMillis()))
+        val released = db.memoryDao().recoverStaleProcessing(
+            cutoff = System.currentTimeMillis() - 15 * 60 * 1000L,
+            error = "Processing stopped before it finished.",
+        )
+        assertEquals(0, released)
+        val value = db.memoryDao().getMemoryById(id).first()!!
+        assertEquals("PROCESSING", value.status)
+    }
+
+    @Test
+    fun onlyOneWorkerCanTakeAMemory() = runBlocking {
+        val id = db.memoryDao().insertMemory(memory("PENDING")).toInt()
+        assertEquals(1, db.memoryDao().markAsProcessing(id, System.currentTimeMillis()))
+        assertEquals(0, db.memoryDao().markAsProcessing(id, System.currentTimeMillis()))
+    }
+
 }

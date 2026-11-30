@@ -61,6 +61,9 @@ abstract class AppDatabase : RoomDatabase() {
             override fun migrate(database: androidx.sqlite.db.SupportSQLiteDatabase) {
                 // Why an analysis failed, so the processing screen can say something instead of sitting on step 1 of 5.
                 database.execSQL("ALTER TABLE memories ADD COLUMN aiError TEXT")
+                // When the analysis started, so a memory a dead process left in PROCESSING can be recognised
+                // without guessing from the creation date.
+                database.execSQL("ALTER TABLE memories ADD COLUMN processingStartedAt INTEGER")
             }
         }
 

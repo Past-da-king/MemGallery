@@ -80,7 +80,7 @@ class MemoryProcessingWorker @AssistedInject constructor(
 
         for (memory in pendingMemories) {
             // Atomic check to ensure only one worker processes this memory
-            if (memoryDao.markAsProcessing(memory.id) != 1) {
+            if (memoryDao.markAsProcessing(memory.id, System.currentTimeMillis()) != 1) {
                 Log.d(TAG, "Memory ${memory.id} is already being processed or finished by another worker. Skipping.")
                 continue
             }

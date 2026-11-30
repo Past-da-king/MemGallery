@@ -40,5 +40,9 @@ data class MemoryEntity(
     val chatExport: String? = null, // Full chat content if type is "CHAT"
 
     // Why the last analysis failed, in words the person can read. Null when nothing failed.
-    val aiError: String? = null
+    val aiError: String? = null,
+
+    // When the analysis actually started. A memory left in PROCESSING by a dead process is recognised by this,
+    // so an old memory that is being reprocessed right now is never mistaken for a stuck one.
+    val processingStartedAt: Long? = null
 )
