@@ -15,12 +15,20 @@ import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import java.io.File
-import java.util.UUID
 import javax.inject.Inject
 import javax.inject.Singleton
 
 private const val TAG = "LocalAIProvider"
 
+/**
+ * On-device inference through MediaPipe / LiteRT (`com.google.mediapipe:tasks-genai`).
+ *
+ * Loading and generation are native, blocking calls: they can hang, they can die with an `Error` rather than an
+ * `Exception`, and nothing used to time out or report anything. A memory that hit any of those stayed on step 1 of 5
+ * forever with no message. Every native call here now runs under a time limit ([LocalInference]), every failure is
+ * turned into a sentence the person can act on ([LocalModelGuard.describeFailure]), and [selfTest] lets Settings
+ * show whether the model really loads instead of claiming it does because a file was copied. Issue #16.
+ */
 @Singleton
 class LocalAIProvider @Inject constructor(
     @ApplicationContext private val context: Context,
@@ -33,108 +41,163 @@ class LocalAIProvider @Inject constructor(
     private var llmInference: LlmInference? = null
     private var currentModelPath: String? = null
 
-    // Initialize with a path, not just a key
+    /** Why the last load attempt failed, kept so the person is told the real reason instead of "not loaded". */
+    private var lastLoadError: String? = null
+
+    /** The reason the last load or test failed, for Settings to show again. */
+    fun lastError(): String? = lastLoadError
+
+    /** Overridable for tests. */
+    internal var loadTimeoutMs: Long = LocalModelGuard.LOAD_TIMEOUT_MS
+    internal var inferenceTimeoutMs: Long = LocalModelGuard.DEFAULT_INFERENCE_TIMEOUT_MS
+
+    /** The token budget this model was converted with, read from its file name. */
+    internal var maxTokens: Int = LocalModelGuard.DEFAULT_MAX_TOKENS
+        private set
+
     override fun initialize(apiKey: String) {
-        // For Local provider, 'apiKey' might be the model path or ignored if we fetch from settings
-        // We'll rely on settings to get the path
-        Log.d(TAG, "Initialize called. Waiting for model path from settings...")
+        // The local provider is configured by the model path in settings, not by a key.
+        Log.d(TAG, "Initialize called. Model path comes from settings.")
     }
 
-    // Helper to ensure model is loaded
-    private suspend fun ensureModelLoaded(): Boolean {
+    /**
+     * Makes sure a model is open. Returns null when it is usable, or the reason it is not, in plain words.
+     * Create this once per generation so a failed model cannot be reported as loaded again.
+     */
+    suspend fun modelError(): String? {
         val modelPath = settingsRepository.localModelPathFlow.first()
         if (modelPath.isNullOrBlank()) {
-            Log.e(TAG, "No local model path set")
-            return false
+            return "No on-device model is set. Settings, AI, On-device model, then import a .task file."
         }
 
-        // Check if model path changed
         if (llmInference != null && currentModelPath != modelPath) {
-             try {
-                 llmInference?.close()
-             } catch (e: Exception) {
-                 Log.e(TAG, "Error closing previous model", e)
-             }
-             llmInference = null
+            closeQuietly()
+        }
+        if (llmInference != null && currentModelPath == modelPath) return null
+
+        val file = File(modelPath)
+        if (!file.exists()) {
+            lastLoadError = "The model file is gone (${file.name}). Import it again in Settings."
+            return lastLoadError
         }
 
-        if (llmInference != null && currentModelPath == modelPath) {
-            return true
+        // Judge the file before handing it to native code, so a web page saved as .task fails with a real sentence.
+        val head = readHead(file)
+        val check = LocalModelGuard.checkFile(file.name, file.length(), head)
+        if (!check.usable) {
+            lastLoadError = check.message
+            Log.e(TAG, "Refusing model file: ${check.message}")
+            return check.message
         }
+        check.message?.let { Log.w(TAG, it) }
+        maxTokens = check.maxTokens
+        Log.i(TAG, "Loading ${file.name} (${file.length() / 1024 / 1024}MB, ${check.format ?: "unknown format"}, maxTokens=$maxTokens)")
 
-        return try {
-            val file = File(modelPath)
-            if (!file.exists()) {
-                Log.e(TAG, "Model file not found at $modelPath")
-                return false
+        // If loading takes longer than the limit the engine is closed the moment it finally arrives, so a slow
+        // load cannot leak a model that nothing holds a reference to.
+        val abandoned = java.util.concurrent.atomic.AtomicBoolean(false)
+        val loaded = LocalInference.run(loadTimeoutMs, onTimeout = { abandoned.set(true) }) {
+            val engine = LlmInference.createFromOptions(
+                context,
+                LlmInference.LlmInferenceOptions.builder()
+                    .setModelPath(modelPath)
+                    .setMaxTokens(maxTokens)
+                    .build()
+            )
+            if (abandoned.get()) {
+                runCatching { engine.close() }
+                throw LocalInferenceTimeout(loadTimeoutMs)
             }
-            
-            // Validate file extension
-            val validExtensions = listOf("task", "tflite", "literlm")
-            val extension = file.extension.lowercase()
-            if (extension !in validExtensions) {
-                Log.w(TAG, "Model file has extension '.$extension'. Expected: .task, .tflite, or .literlm. " +
-                        "This may cause loading errors. File size: ${file.length() / 1024 / 1024}MB")
-            } else {
-                Log.i(TAG, "Model file: $modelPath (${file.length() / 1024 / 1024}MB, .$extension format)")
-            }
-
-            Log.i(TAG, "Loading local model from $modelPath...")
-            val options = LlmInference.LlmInferenceOptions.builder()
-                .setModelPath(modelPath)
-                .setMaxTokens(8192) // Increased from 1024 to support larger context + output
-                .build()
-
-            llmInference = LlmInference.createFromOptions(context, options)
-            currentModelPath = modelPath
-            Log.i(TAG, "Local model loaded successfully")
-            true
-        } catch (e: Exception) {
-            val errorMsg = when {
-                e.message?.contains("Flatbuffer") == true -> 
-                    "Model format error: The file is not a valid MediaPipe model. " +
-                    "Download a .task file from huggingface.co/litert-community/Gemma3-1B-IT"
-                e.message?.contains("RET_CHECK") == true ->
-                    "Model initialization failed. Ensure you have a compatible .task model file."
-                else -> "Failed to load model: ${e.message}"
-            }
-            Log.e(TAG, errorMsg, e)
-            false
+            engine
         }
+        return loaded.fold(
+            onSuccess = {
+                llmInference = it
+                currentModelPath = modelPath
+                lastLoadError = null
+                Log.i(TAG, "Local model loaded")
+                null
+            },
+            onFailure = {
+                closeQuietly()
+                val message = LocalModelGuard.describeFailure(it)
+                lastLoadError = message
+                Log.e(TAG, "Local model failed to load: $message", it)
+                message
+            }
+        )
     }
 
-    override fun isEnabled(): Boolean {
-        // Technically enabled if we can load the model
-        return true 
+    /** Kept for callers that only need a yes or no. */
+    private suspend fun ensureModelLoaded(): Boolean = modelError() == null
+
+    private fun readHead(file: File): ByteArray = try {
+        file.inputStream().use { input ->
+            val buffer = ByteArray(512)
+            val read = input.read(buffer)
+            if (read <= 0) ByteArray(0) else buffer.copyOf(read)
+        }
+    } catch (e: Exception) {
+        ByteArray(0)
     }
 
-    override fun disable() {
+    private fun closeQuietly() {
         try {
             llmInference?.close()
-        } catch (e: Exception) {
-            Log.e(TAG, "Error closing model", e)
+        } catch (t: Throwable) {
+            Log.w(TAG, "Error closing model: ${t.message}")
         }
         llmInference = null
         currentModelPath = null
     }
 
-    override suspend fun validateApiKey(apiKey: String): Result<Boolean> {
-        // For local, we validate the file path existence
-        return try {
-            if (apiKey.isBlank()) return Result.failure(Exception("Path is empty"))
-            val file = File(apiKey)
-            val validExtensions = setOf("bin", "literlm", "tflite", "task")
-            if (file.exists() && file.extension.lowercase() in validExtensions) {
-                Result.success(true)
-            } else {
-                Result.failure(Exception("Invalid model file. Supported: .bin, .literlm, .tflite, .task"))
+    /**
+     * One prompt through the model, run off the main thread under a time limit. A hang closes the engine so the next
+     * attempt starts clean rather than waiting behind a dead native thread.
+     */
+    private suspend fun generate(prompt: String, timeoutMs: Long = inferenceTimeoutMs): Result<String> {
+        val engine = llmInference ?: return Result.failure(IllegalStateException("The local model is not loaded."))
+        val result = LocalInference.run(timeoutMs, onTimeout = { closeQuietly() }) {
+            engine.generateResponse(prompt)
+        }
+        return result
+            .mapCatching { response ->
+                response?.takeIf { it.isNotBlank() }
+                    ?: throw IllegalStateException("The local model returned nothing. It may be too small for this prompt.")
             }
-        } catch (e: Exception) {
-            Result.failure(e)
+            .recoverCatching { throw IllegalStateException(LocalModelGuard.describeFailure(it)) }
+    }
+
+    /**
+     * Really load the model and ask it for one word. This is what Settings shows, so "the model says loaded" means
+     * MediaPipe opened it and answered, not that a file was copied into the app's folder.
+     */
+    suspend fun selfTest(): Result<String> = withContext(Dispatchers.IO) {
+        val error = modelError()
+        if (error != null) return@withContext Result.failure(IllegalStateException(error))
+        val prompt = "<start_of_turn>user\nReply with the single word: ready<end_of_turn>\n<start_of_turn>model\n"
+        generate(prompt, timeoutMs = LocalModelGuard.LOAD_TIMEOUT_MS).map { it.trim().take(60) }
+    }
+
+    override fun isEnabled(): Boolean = true
+
+    override fun disable() {
+        closeQuietly()
+    }
+
+    override suspend fun validateApiKey(apiKey: String): Result<Boolean> {
+        return try {
+            if (apiKey.isBlank()) return Result.failure(Exception("No model file chosen."))
+            val file = File(apiKey)
+            if (!file.exists()) return Result.failure(Exception("That file does not exist any more."))
+            val check = LocalModelGuard.checkFile(file.name, file.length(), readHead(file))
+            if (check.usable) Result.success(true) else Result.failure(Exception(check.message ?: "That file is not a model."))
+        } catch (t: Throwable) {
+            Result.failure(t)
         }
     }
 
-    // --- Chat Features ---
+    // --- Chat ---
 
     override suspend fun sendMessage(
         conversationHistory: String,
@@ -142,49 +205,18 @@ class LocalAIProvider @Inject constructor(
         systemPrompt: String,
         toolExecutor: ToolExecutor?
     ): Result<String> = withContext(Dispatchers.IO) {
-        if (!ensureModelLoaded()) {
-            return@withContext Result.failure(IllegalStateException("Local model not loaded or invalid."))
-        }
-
-        try {
-            // Construct prompt manually. Gemma style:
-            // <start_of_turn>user\nPROMPT<end_of_turn>\n<start_of_turn>model\n
-            val fullPrompt = buildGemmaPrompt(conversationHistory, message, systemPrompt)
-            
-            val response = llmInference?.generateResponse(fullPrompt)
-            if (response != null) {
-                Result.success(response)
-            } else {
-                Result.failure(Exception("Empty response from local model"))
-            }
-        } catch (e: Exception) {
-            Result.failure(e)
-        }
+        val error = modelError()
+        if (error != null) return@withContext Result.failure(IllegalStateException(error))
+        generate(buildGemmaPrompt(conversationHistory, message, systemPrompt))
     }
-    
-    // Simple prompt builder for Gemma
-    // Adapt based on specific model instruction format
-    // Simple prompt builder for Gemma
-    // Adapt based on specific model instruction format
+
+    /** Gemma turn format. The local engine has no roles, so the system prompt rides inside the user turn. */
     private fun buildGemmaPrompt(history: String, message: String, system: String): String {
         val sb = StringBuilder()
-        // System instruction is often handled by 'user' turn in simple templates if 'system' role isn't supported
-        // But Gemma usually follows <start_of_turn>user ... <end_of_turn>
-        
-        // Inject system prompt into first user message or as context
         val actualSystem = if (system.isNotBlank()) "System Instruction:\n$system\n\n" else ""
-        
-        // Add history
-        if (history.isNotBlank()) {
-            sb.append(history).append("\n")
-        }
-        
-        sb.append("<start_of_turn>user\n")
-        sb.append(actualSystem)
-        sb.append(message)
-        sb.append("<end_of_turn>\n")
+        if (history.isNotBlank()) sb.append(history).append("\n")
+        sb.append("<start_of_turn>user\n").append(actualSystem).append(message).append("<end_of_turn>\n")
         sb.append("<start_of_turn>model\n")
-        
         return sb.toString()
     }
 
@@ -194,41 +226,21 @@ class LocalAIProvider @Inject constructor(
         systemPrompt: String,
         toolExecutor: ToolExecutor?
     ): Flow<ChatStreamEvent> = callbackFlow {
-        if (!ensureModelLoaded()) {
-            trySend(ChatStreamEvent.Error(IllegalStateException("Local model not loaded")))
-            close()
-            return@callbackFlow
-        }
-
-        val fullPrompt = buildGemmaPrompt(conversationHistory, message, systemPrompt)
-        
-        try {
-            // Note: True streaming with ProgressListener isn't available in this version.
-            // Fall back to synchronous generation and emit full response.
-            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                val response = llmInference?.generateResponse(fullPrompt)
-                if (response != null) {
-                    trySend(ChatStreamEvent.Content(response))
-                    trySend(ChatStreamEvent.Done)
-                } else {
-                    trySend(ChatStreamEvent.Error(Exception("Empty response from local model")))
-                }
-            }
-            close()
-        } catch (e: Exception) {
-            trySend(ChatStreamEvent.Error(e))
-            close()
-        }
-        
-        awaitClose { /* cleanup if needed */ }
+        // The MediaPipe API in use has no token callback, so the whole answer is generated and then emitted once.
+        val result = sendMessage(conversationHistory, message, systemPrompt, toolExecutor)
+        result.fold(
+            onSuccess = {
+                trySend(ChatStreamEvent.Content(it))
+                trySend(ChatStreamEvent.Done)
+            },
+            onFailure = { trySend(ChatStreamEvent.Error(it as? Exception ?: Exception(it.message))) }
+        )
+        close()
+        awaitClose { }
     }
 
-    // --- Multimodal (Stubbed / Text-Only fallback) ---
-    // Tasks-GenAI 0.10.14 is primarily Text-to-Text. 
-    // Image support is in `ImageSegmenter` or other tasks, BUT `LlmInference` is strictly text generation from text prompt.
-    // unless using a VLM model which accepts image embeddings? 
-    // For now, we fall back to text-only mode (processing text parts).
-    
+    // --- Media: the local engine is text only. Voice and pictures arrive as text from the Voice and Images jobs. ---
+
     override suspend fun sendMessageWithMedia(
         conversationHistory: String,
         message: String?,
@@ -236,16 +248,12 @@ class LocalAIProvider @Inject constructor(
         imageData: ImageData?,
         systemPrompt: String,
         toolExecutor: ToolExecutor?
-    ): Result<String> {
-        // WARN: Local LlmInference (0.10.14) typically does NOT support direct Image inputs unless using a specialized VLM api.
-        // We will pass text only.
-        return sendMessage(
-            conversationHistory, 
-            message ?: "[Media message - Image/Audio ignored in local execution]", 
-            systemPrompt, 
-            toolExecutor
-        )
-    }
+    ): Result<String> = sendMessage(
+        conversationHistory,
+        message ?: "[Media message - the on-device model reads text only]",
+        systemPrompt,
+        toolExecutor
+    )
 
     override fun sendMessageWithMediaStream(
         conversationHistory: String,
@@ -254,14 +262,12 @@ class LocalAIProvider @Inject constructor(
         imageData: ImageData?,
         systemPrompt: String,
         toolExecutor: ToolExecutor?
-    ): Flow<ChatStreamEvent> {
-        return sendMessageStream(
-            conversationHistory, 
-            message ?: "[Media message ignored]", 
-            systemPrompt, 
-            toolExecutor
-        )
-    }
+    ): Flow<ChatStreamEvent> = sendMessageStream(
+        conversationHistory,
+        message ?: "[Media message - the on-device model reads text only]",
+        systemPrompt,
+        toolExecutor
+    )
 
     // --- Analysis ---
 
@@ -277,64 +283,64 @@ class LocalAIProvider @Inject constructor(
         systemPrompt: String,
         responseSchemaJson: String
     ): Result<AiAnalysisDto> = withContext(Dispatchers.IO) {
-        if (!ensureModelLoaded()) {
-            return@withContext Result.failure(IllegalStateException("Local model not loaded"))
-        }
+        val error = modelError()
+        if (error != null) return@withContext Result.failure(IllegalStateException(error))
 
-        // Build a pure text prompt for analysis
+        // The cloud system prompt is far too long for a small model; this is the same job in a few lines.
         val sb = StringBuilder()
-        
-        // IGNORE generic systemPrompt (too large for local model).
-        // Use a Specific Memory Analysis Prompt for Local AI:
-        // Concisely mirrors the full cloud system prompt requirements to ensure JSON parity.
         sb.append("You are an expert memory assistant. Analyze the content and generate a structured analysis.\n")
         sb.append("Guidelines:\n")
         sb.append("- Title: Concise, descriptive, max 6 words.\n")
         sb.append("- Summary: Capture key details and context.\n")
         sb.append("- Tags: 3-5 relevant categorical tags.\n")
-        sb.append("- Image Analysis: (Empty for text-only input)\n")
-        sb.append("- Audio Transcription: (Empty for text-only input)\n")
         sb.append("- Actions: List any actionable tasks (TODO, EVENT, REMINDER) found.\n")
         sb.append("- Suggested Collections: specific collection names.\n")
         sb.append("\nRespond ONLY with valid JSON matching this schema:\n$responseSchemaJson\n\n")
-        
         if (userText != null) sb.append("User Text: $userText\n")
         if (bookmarkUrl != null) sb.append("Bookmark: $bookmarkUrl ($bookmarkTitle)\n")
-        if (audioData != null) sb.append("[Audio attached - ignored in local mode]\n")
-        if (imageDataList.isNotEmpty()) sb.append("[Images attached - ignored in local mode]\n")
-        
-        // Gemma Prompt Wrapper
-        val fullPrompt = "<start_of_turn>user\n${sb.toString()}<end_of_turn>\n<start_of_turn>model\n"
-        
-        try {
-            Log.d(TAG, "Applying Prompt: $fullPrompt")
-            val startTime = System.currentTimeMillis()
-            val response = llmInference?.generateResponse(fullPrompt) ?: ""
-            val duration = System.currentTimeMillis() - startTime
-            
-            Log.d(TAG, "AI Generation took ${duration}ms")
-            Log.d(TAG, "Raw AI Output:\n$response")
+        if (audioData != null) sb.append("[Audio attached - the on-device model reads text only]\n")
+        if (imageDataList.isNotEmpty()) sb.append("[Images attached - the on-device model reads text only]\n")
 
-            // Clean markdown
-            val json = response.replace("```json", "").replace("```", "").trim()
-            val dto = gson.fromJson(json, AiAnalysisDto::class.java)
-            Result.success(dto)
-        } catch (e: Exception) {
-            Result.failure(e)
+        val fullPrompt = "<start_of_turn>user\n$sb<end_of_turn>\n<start_of_turn>model\n"
+        Log.d(TAG, "Analysing memory with $maxTokens tokens of room")
+        // A model converted with a 256 or 512 token cache cannot hold this prompt plus an answer. Saying so is a
+        // hundred times better than a generation that never returns.
+        if (!LocalModelGuard.fitsBudget(fullPrompt.length, maxTokens)) {
+            return@withContext Result.failure(IllegalStateException(LocalModelGuard.budgetMessage(fullPrompt.length, maxTokens)))
         }
+
+        val started = System.currentTimeMillis()
+        val generated = generate(fullPrompt)
+        generated.fold(
+            onSuccess = { response ->
+                Log.d(TAG, "Local analysis took ${System.currentTimeMillis() - started}ms")
+                val json = response.replace("```json", "").replace("```", "").trim()
+                val dto = try {
+                    gson.fromJson(json, AiAnalysisDto::class.java)
+                } catch (t: Throwable) {
+                    null
+                }
+                if (dto == null || (dto.title.isNullOrBlank() && dto.summary.isNullOrBlank())) {
+                    // Answering is not the same as answering usefully: a model with no room for the JSON gives
+                    // prose. Say so instead of writing an empty "completed" memory.
+                    Result.failure(
+                        IllegalStateException(
+                            "The local model answered, but not with an analysis, so nothing could be saved. " +
+                                "A larger model (1B or more) handles this prompt better. It said: ${json.take(140)}"
+                        )
+                    )
+                } else {
+                    Result.success(dto)
+                }
+            },
+            onFailure = { Result.failure(it) }
+        )
     }
 
     override suspend fun generateUserContext(memoryText: String): Result<String> {
-         if (!ensureModelLoaded()) return Result.failure(IllegalStateException("Local model not loaded"))
-         
-         val prompt = "Summarize these memories into a profile:\n$memoryText"
-         val fullPrompt = "<start_of_turn>user\n$prompt<end_of_turn>\n<start_of_turn>model\n"
-         
-         return try {
-             val response = llmInference?.generateResponse(fullPrompt) ?: ""
-             Result.success(response)
-         } catch (e: Exception) {
-             Result.failure(e)
-         }
+        val error = modelError()
+        if (error != null) return Result.failure(IllegalStateException(error))
+        val prompt = "<start_of_turn>user\nSummarize these memories into a profile:\n$memoryText<end_of_turn>\n<start_of_turn>model\n"
+        return generate(prompt)
     }
 }

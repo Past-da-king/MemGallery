@@ -39,7 +39,9 @@ import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.LocalOffer
 import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.PhotoCamera
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Smartphone
 import androidx.compose.material3.Button
 import androidx.compose.material3.ContainedLoadingIndicator
@@ -229,6 +231,8 @@ fun PostCaptureScreen(
             tags = memory?.aiTags.orEmpty(),
             steps = steps,
             status = memory?.status ?: "PENDING",
+            error = memory?.aiError,
+            onRetry = { updateViewModel.reprocess(pid) },
             onClose = ::goHome,
             onKeepInBackground = ::goHome,
             onOpenMemory = {
@@ -393,6 +397,8 @@ fun ProcessingContent(
     tags: List<String>,
     steps: List<ProcessingStep>,
     status: String,
+    error: String? = null,
+    onRetry: () -> Unit = {},
     onClose: () -> Unit,
     onKeepInBackground: () -> Unit,
     onOpenMemory: () -> Unit,
@@ -444,11 +450,27 @@ fun ProcessingContent(
             LinearWavyProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth())
             Spacer(Modifier.height(8.dp))
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                // A failure has no active step, and saying "step 5 of 5" made a failed analysis look finished.
                 Text(
-                    stringResource(R.string.processing_step_of, (if (active >= 0) active else steps.size - 1) + 1, steps.size),
+                    if (failed) {
+                        stringResource(R.string.processing_stopped_at, doneCount, steps.size)
+                    } else {
+                        stringResource(R.string.processing_step_of, (if (active >= 0) active else steps.size - 1) + 1, steps.size)
+                    },
                     style = MaterialTheme.typography.titleSmall, color = scheme.onSurfaceVariant
                 )
                 Text("${(progress * 100).toInt()}%", style = MaterialTheme.typography.titleSmall, color = scheme.primary)
+            }
+            if (error != null) {
+                Spacer(Modifier.height(12.dp))
+                Row(
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(scheme.errorContainer).padding(12.dp),
+                    verticalAlignment = Alignment.Top
+                ) {
+                    Icon(Icons.Rounded.Info, null, tint = scheme.onErrorContainer, modifier = Modifier.size(20.dp))
+                    Spacer(Modifier.width(10.dp))
+                    Text(error, style = MaterialTheme.typography.bodyMedium, color = scheme.onErrorContainer)
+                }
             }
             Spacer(Modifier.height(12.dp))
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -482,6 +504,13 @@ fun ProcessingContent(
         ) {
             OutlinedButton(onClick = onKeepInBackground, modifier = Modifier.weight(1.15f).height(56.dp), contentPadding = PaddingValues(horizontal = 12.dp)) {
                 Text(stringResource(R.string.processing_keep_background), style = MaterialTheme.typography.titleMedium, maxLines = 1)
+            }
+            if (failed) {
+                Button(onClick = onRetry, modifier = Modifier.weight(1f).height(56.dp), contentPadding = PaddingValues(horizontal = 12.dp)) {
+                    Icon(Icons.Rounded.Refresh, null, Modifier.size(20.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(stringResource(R.string.processing_try_again), style = MaterialTheme.typography.titleMedium, maxLines = 1)
+                }
             }
             Button(onClick = onOpenMemory, enabled = completed, modifier = Modifier.weight(1f).height(56.dp), contentPadding = PaddingValues(horizontal = 12.dp)) {
                 Icon(Icons.Filled.Check, null, Modifier.size(20.dp))

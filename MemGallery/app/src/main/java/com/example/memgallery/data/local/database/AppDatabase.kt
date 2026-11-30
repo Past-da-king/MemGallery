@@ -27,7 +27,7 @@ import com.example.memgallery.data.local.entity.MemoryCollectionCrossRef
         com.example.memgallery.data.local.entity.AgentWebhookEntity::class,
         com.example.memgallery.data.local.entity.AgentAuditEntity::class
     ],
-    version = 18,
+    version = 19,
     exportSchema = false
 )
 @TypeConverters(TagListConverter::class, com.example.memgallery.data.local.converters.ActionListConverter::class, com.example.memgallery.data.local.converters.IntListConverter::class)
@@ -54,6 +54,16 @@ abstract class AppDatabase : RoomDatabase() {
                 } catch (e: Exception) {
                     android.util.Log.e("Migration_14_15", "Error migrating imageUris", e)
                 }
+            }
+        }
+
+        val MIGRATION_18_19 = object : androidx.room.migration.Migration(18, 19) {
+            override fun migrate(database: androidx.sqlite.db.SupportSQLiteDatabase) {
+                // Why an analysis failed, so the processing screen can say something instead of sitting on step 1 of 5.
+                database.execSQL("ALTER TABLE memories ADD COLUMN aiError TEXT")
+                // When the analysis started, so a memory a dead process left in PROCESSING can be recognised
+                // without guessing from the creation date.
+                database.execSQL("ALTER TABLE memories ADD COLUMN processingStartedAt INTEGER")
             }
         }
 

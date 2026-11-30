@@ -34,6 +34,11 @@ class MemoryUpdateViewModel @Inject constructor(
         }
     }
 
+    /** Try the analysis again after it failed, e.g. after importing a working model. */
+    fun reprocess(memoryId: Int) {
+        viewModelScope.launch { memoryRepository.reprocessMemory(memoryId) }
+    }
+
     fun updateMemory(memory: MemoryEntity) {
         viewModelScope.launch {
             memoryRepository.updateMemory(memory)

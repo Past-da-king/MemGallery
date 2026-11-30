@@ -46,7 +46,8 @@ class SettingsViewModel @Inject constructor(
     private val openAICompatibleProvider: com.example.memgallery.data.remote.ai.OpenAICompatibleProvider,
     private val geminiProvider: com.example.memgallery.data.remote.ai.GeminiProvider,
     private val groqProvider: com.example.memgallery.data.remote.ai.GroqProvider,
-    private val deepSeekProvider: com.example.memgallery.data.remote.ai.DeepSeekProvider
+    private val deepSeekProvider: com.example.memgallery.data.remote.ai.DeepSeekProvider,
+    private val localAIProvider: com.example.memgallery.data.remote.ai.LocalAIProvider
 ) : ViewModel() {
 
     // Backup State
@@ -295,6 +296,10 @@ class SettingsViewModel @Inject constructor(
 
     private val _localModelImportState = MutableStateFlow<ApiKeyUiState>(ApiKeyUiState.Idle) // Reuse ApiKeyUiState for simplicity or create new
     val localModelImportState: StateFlow<ApiKeyUiState> = _localModelImportState.asStateFlow()
+
+    /** The result of really loading the on-device model and asking it one question. */
+    private val _localModelTestState = MutableStateFlow<ApiKeyUiState>(ApiKeyUiState.Idle)
+    val localModelTestState: StateFlow<ApiKeyUiState> = _localModelTestState.asStateFlow()
 
     // Version Information
     val latestAvailableVersion: StateFlow<String?> = settingsRepository.latestAvailableVersionFlow
@@ -793,10 +798,32 @@ class SettingsViewModel @Inject constructor(
                 val absolutePath = file.absolutePath
                 settingsRepository.setLocalModelPath(absolutePath)
                 _localModelImportState.value = ApiKeyUiState.Success(context.getString(R.string.vm_local_model_imported))
-            } catch (e: Exception) {
+                // The import used to stop here and the screen said "Model loaded", which only meant a file had been
+                // copied. Open it now, so a file MediaPipe cannot use fails here with a reason instead of later in
+                // silence (issue #16).
+                _localModelTestState.value = ApiKeyUiState.Loading
+                _localModelTestState.value = loadAndAskLocalModel()
+            } catch (e: Throwable) {
                 _localModelImportState.value = ApiKeyUiState.Error(context.getString(R.string.vm_local_import_failed, e.message ?: ""))
             }
         }
+    }
+
+    /** Tap Test in Settings: load the model and let it answer, so "loaded" means loaded. */
+    fun testLocalModel() {
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            _localModelTestState.value = ApiKeyUiState.Loading
+            _localModelTestState.value = loadAndAskLocalModel()
+        }
+    }
+
+    private suspend fun loadAndAskLocalModel(): ApiKeyUiState = try {
+        localAIProvider.selfTest().fold(
+            onSuccess = { ApiKeyUiState.Success(context.getString(R.string.vm_local_model_loaded_ok, it)) },
+            onFailure = { ApiKeyUiState.Error(context.getString(R.string.vm_local_model_load_failed, it.message ?: "")) }
+        )
+    } catch (e: Throwable) {
+        ApiKeyUiState.Error(context.getString(R.string.vm_local_model_load_failed, e.message ?: ""))
     }
 
     fun clearLocalModel() {
@@ -827,6 +854,7 @@ class SettingsViewModel @Inject constructor(
             // Clear the path reference
             settingsRepository.setLocalModelPath("")
             _localModelImportState.value = ApiKeyUiState.Idle
+            _localModelTestState.value = ApiKeyUiState.Idle
         }
     }
 

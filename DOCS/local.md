@@ -1,3 +1,6 @@
+> In this app: what the on-device model screen checks, token budgets, and what to do when a model will not
+> answer is in [local-models.md](local-models.md). The text below is the library's own guide.
+
 # LLM Inference guide for Android
 
 | **Note:** Use of the MediaPipe LLM Inference API is subject to the [Generative AI Prohibited
