@@ -8,12 +8,19 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.example.memgallery.R
 import io.noties.markwon.Markwon
+
+/** Markdown colours for the changelog body, following the active light or dark scheme. */
+internal fun applyChangeLogThemeColors(textView: TextView, colorScheme: ColorScheme) {
+    textView.setTextColor(colorScheme.onSurface.toArgb())
+    textView.setLinkTextColor(colorScheme.primary.toArgb())
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -22,6 +29,7 @@ fun ChangeLogBottomSheet(
     changeLog: String,
     onDismiss: () -> Unit
 ) {
+    val colorScheme = MaterialTheme.colorScheme
     MemSheet(
         onDismissRequest = onDismiss,
         containerColor = MaterialTheme.colorScheme.surface,
@@ -45,11 +53,12 @@ fun ChangeLogBottomSheet(
             AndroidView(
                 factory = { context ->
                     TextView(context).apply {
-                        setTextColor(android.graphics.Color.WHITE) // Assuming dark theme default or use MaterialTheme colors
                         textSize = 16f
+                        applyChangeLogThemeColors(this, colorScheme)
                     }
                 },
                 update = { textView ->
+                    applyChangeLogThemeColors(textView, colorScheme)
                     Markwon.create(textView.context).setMarkdown(textView, changeLog)
                 },
                 modifier = Modifier.fillMaxWidth()
