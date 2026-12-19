@@ -82,6 +82,8 @@ fun MarkdownText(
             }
         },
         update = { textView ->
+            // Re-apply the colour so an open sheet follows a light/dark theme change.
+            textView.setTextColor(onSurfaceColor.toArgb())
             markwon.setMarkdown(textView, markdown)
         }
     )
