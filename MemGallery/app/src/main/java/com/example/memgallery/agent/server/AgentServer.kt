@@ -91,55 +91,17 @@ class AgentServer @Inject constructor(
     // Access control
     // -----------------------------------------------------------------------
 
-    /**
-     * Loopback and the Tailscale CGNAT range are allowed by default. Everything else needs
-     * the operator to have explicitly opened the LAN — because "any device on this wifi"
-     * is a very different promise from "my own tailnet".
-     */
-    private fun addressAllowed(host: String, allowLan: Boolean): Boolean {
-        if (host == "127.0.0.1" || host == "::1" || host == "localhost") return true
-        if (isTailscale(host)) return true
-        if (!allowLan) return false
-        return host.startsWith("192.168.") ||
-            host.startsWith("10.") ||
-            host.startsWith("172.") ||
-            host.startsWith("169.254.") ||
-            host.startsWith("fe80:") ||
-            host.startsWith("fd")
-    }
-
-    /**
-     * 100.64.0.0/10 — Tailscale's slice of the carrier-grade NAT space — or a MagicDNS
-     * name.
-     *
-     * The `.ts.net` case is not decoration. Ktor's `remoteHost` reverse-resolves the peer,
-     * and on a tailnet with MagicDNS that turns a perfectly good `100.86.29.23` into
-     * `desktop-mshpvrg-1.tailXXXX.ts.net`, which passes none of the numeric tests. That
-     * mismatch rejected every real client while loopback kept working, so it survives only
-     * as far as the first device that isn't the phone itself.
-     */
-    private fun isTailscale(host: String): Boolean {
-        if (host.endsWith(".ts.net") || host.endsWith(".ts.net.")) return true
-        val parts = host.split('.')
-        if (parts.size != 4) return false
-        val first = parts[0].toIntOrNull() ?: return false
-        val second = parts[1].toIntOrNull() ?: return false
-        return first == 100 && second in 64..127
-    }
-
     private suspend fun ApplicationCall.authenticate(allowLan: Boolean): AgentClient? {
-        // Check the raw address first and the resolved name second: `remoteAddress` skips
-        // reverse DNS, so it is both faster and the only one guaranteed to be numeric.
+        // The numeric address only: `remoteHost` would look the name up, and a name says nothing about where a peer is.
         val address = runCatching { request.origin.remoteAddress }.getOrNull().orEmpty()
-        val host = runCatching { request.origin.remoteHost }.getOrNull().orEmpty()
-        if (!addressAllowed(address, allowLan) && !addressAllowed(host, allowLan)) {
-            Log.w(TAG, "Rejected connection from address='$address' host='$host'")
+        if (!AgentPeerPolicy.allowed(address, allowLan)) {
+            Log.w(TAG, "Rejected connection from address='$address'")
             respondError(
                 AgentErrorCode.UNAUTHORIZED,
                 "This device only accepts agent connections over Tailscale or loopback. " +
-                    "You appear to be connecting from '${address.ifBlank { host }}'. " +
+                    "You appear to be connecting from '$address'. " +
                     "Turn on 'Allow local network' in Agent Access if that is a LAN address.",
-                mapOf("peer" to address.ifBlank { host })
+                mapOf("peer" to address)
             )
             return null
         }
